@@ -10,7 +10,7 @@
  */
 
 import type { WorkerRequest, WorkerResponse } from "@/lib/compression/worker-types";
-import { calcSavings } from "@/lib/compression/engine";
+import { calcSavings, pickSmaller } from "@/lib/compression/engine";
 import {
   Input,
   Output,
@@ -106,9 +106,10 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
     const blob   = new Blob([buffer], { type: outFmt.mimeType });
 
     // Never ship a file larger than the original
-    const useOriginal = blob.size >= file.size;
-    const finalBlob   = useOriginal ? file : blob;
-    const finalExt    = useOriginal ? (file.name.split(".").pop() ?? outExt) : outExt;
+    const { blob: finalBlob, keptOriginal } = pickSmaller(file, blob);
+    const finalExt = keptOriginal
+      ? (file.name.split(".").pop() ?? outExt)
+      : outExt;
 
     post({
       type:         "done",
@@ -117,6 +118,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       size:         finalBlob.size,
       savings:      calcSavings(file.size, finalBlob.size),
       outputFormat: finalExt,
+      keptOriginal,
       duration:     Math.round(performance.now() - start),
     });
   } catch (err) {

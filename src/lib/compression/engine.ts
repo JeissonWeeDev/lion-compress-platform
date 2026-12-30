@@ -67,11 +67,51 @@ export function resolveQuality(
  *   custom   → 1–6 mapped from the quality slider
  *              (quality=100 → max effort, quality=1 → min effort)
  */
-export function resolvePngLevel(settings: CompressionSettings): number {
-  if (settings.mode === "lossless") return 4;
-  if (settings.mode === "balanced") return 2;
+// Oxipng effort grows with both level and pixel count. On very large inputs the
+// higher levels can spike memory and stall the worker for minutes, so cap them.
+const PNG_LEVEL_CAP_LARGE = 50 * 1024 * 1024;  // > 50 MB  → max level 2
+const PNG_LEVEL_CAP_HUGE  = 150 * 1024 * 1024; // > 150 MB → max level 1
+
+export function resolvePngLevel(
+  settings: CompressionSettings,
+  fileSizeBytes?: number
+): number {
+  let level: number;
+  if (settings.mode === "lossless") level = 4;
+  else if (settings.mode === "balanced") level = 2;
   // custom: quality 1–100 → level 1–6
-  return Math.max(1, Math.round((settings.quality / 100) * 6));
+  else level = Math.max(1, Math.round((settings.quality / 100) * 6));
+
+  if (fileSizeBytes !== undefined) {
+    if (fileSizeBytes > PNG_LEVEL_CAP_HUGE) level = Math.min(level, 1);
+    else if (fileSizeBytes > PNG_LEVEL_CAP_LARGE) level = Math.min(level, 2);
+  }
+  return level;
+}
+
+// ─── Output selection ──────────────────────────────────────────────────────────
+
+/**
+ * Decides which blob to ship: the compressed candidate only when it is
+ * strictly smaller than the original. On a tie (or when larger) the original
+ * is kept and `keptOriginal` is true so the UI can explain why.
+ */
+export function pickSmaller<T extends { size: number }>(
+  original: T,
+  candidate: T
+): { blob: T; keptOriginal: boolean } {
+  return candidate.size >= original.size
+    ? { blob: original, keptOriginal: true }
+    : { blob: candidate, keptOriginal: false };
+}
+
+/** Validates the PNG file signature before trusting an encoder's output. */
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+export function hasPngSignature(data: ArrayBuffer): boolean {
+  if (data.byteLength < PNG_SIGNATURE.length) return false;
+  const head = new Uint8Array(data, 0, PNG_SIGNATURE.length);
+  return PNG_SIGNATURE.every((byte, i) => head[i] === byte);
 }
 
 // ─── Savings ───────────────────────────────────────────────────────────────────

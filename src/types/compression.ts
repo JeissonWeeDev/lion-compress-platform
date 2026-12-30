@@ -21,6 +21,7 @@ export interface CompressionResult {
   size: number;          // bytes
   savings: number;       // percentage 0-100
   outputFormat: string;
+  keptOriginal: boolean; // true when the original was kept (already optimal)
   duration: number;      // ms taken
   metadata?: MediaMetadata;
 }

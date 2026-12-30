@@ -19,6 +19,7 @@ export type WorkerResponse =
       size: number;
       savings: number;
       outputFormat: string;
+      keptOriginal: boolean;
       duration: number;
     }
   | { type: "error"; id: string; message: string };

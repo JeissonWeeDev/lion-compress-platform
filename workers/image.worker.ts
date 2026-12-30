@@ -6,11 +6,14 @@
  */
 
 import type { WorkerRequest, WorkerResponse } from "@/lib/compression/worker-types";
+import type { CompressionSettings } from "@/types/compression";
 import {
   resolveOutputMime,
   resolveQuality,
   resolvePngLevel,
   calcSavings,
+  pickSmaller,
+  hasPngSignature,
 } from "@/lib/compression/engine";
 
 // Lazy singleton so WASM is only fetched when a PNG file is actually processed.
@@ -32,6 +35,65 @@ function post(msg: WorkerResponse) {
   self.postMessage(msg);
 }
 
+/**
+ * PNG → PNG with graceful degradation — the batch item must never fail just
+ * because one encoder rejected the input:
+ *
+ *   1. oxipng (lossless WASM) — preferred path
+ *   2. OffscreenCanvas lossless re-encode — when WASM is blocked (CSP, offline)
+ *      or oxipng rejects the input (interlaced, 16-bit, APNG, corrupt chunks)
+ *   3. The original file — kept with `keptOriginal` so the UI can explain it
+ */
+async function compressPng(
+  id: string,
+  file: File,
+  settings: CompressionSettings
+): Promise<Blob> {
+  let optimised: ArrayBuffer | undefined;
+
+  try {
+    const oxipng = await getOxipng();
+    post({ type: "progress", id, progress: 30 });
+
+    const raw = await file.arrayBuffer();
+    post({ type: "progress", id, progress: 50 });
+
+    const result: ArrayBuffer | undefined = await oxipng(raw, {
+      level: resolvePngLevel(settings, file.size),
+    });
+    // Validate before trusting the output — empty/corrupt buffers must not ship
+    if (result && result.byteLength > 0 && hasPngSignature(result)) {
+      optimised = result;
+    }
+  } catch {
+    optimised = undefined; // WASM unavailable or oxipng failed — fall through
+  }
+
+  if (optimised) {
+    post({ type: "progress", id, progress: 90 });
+    return new Blob([optimised], { type: "image/png" });
+  }
+
+  // Fallback 1: lossless canvas re-encode
+  try {
+    const bitmap = await createImageBitmap(file);
+    post({ type: "progress", id, progress: 70 });
+
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const ctx    = canvas.getContext("2d");
+    if (!ctx) throw new Error("OffscreenCanvas 2D context unavailable");
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+
+    post({ type: "progress", id, progress: 90 });
+    return await canvas.convertToBlob({ type: "image/png" });
+  } catch {
+    // Fallback 2: keep the original — still a valid, settled result
+    post({ type: "progress", id, progress: 90 });
+    return file;
+  }
+}
+
 // ── Main handler ─────────────────────────────────────────────────────────────
 
 self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
@@ -46,18 +108,9 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
 
     let blob: Blob;
 
-    // ── Path A: PNG → PNG via oxipng (lossless WASM) ──────────────────────
+    // ── Path A: PNG → PNG via oxipng (lossless WASM, with fallbacks) ──────
     if (isPngToPng) {
-      const oxipng = await getOxipng();
-      post({ type: "progress", id, progress: 30 });
-
-      const raw       = await file.arrayBuffer();
-      post({ type: "progress", id, progress: 50 });
-
-      const optimised = await oxipng(raw, { level: resolvePngLevel(settings) });
-      post({ type: "progress", id, progress: 90 });
-
-      blob = new Blob([optimised], { type: "image/png" });
+      blob = await compressPng(id, file, settings);
     }
     // ── Path B: Everything else via OffscreenCanvas + convertToBlob ────────
     else {
@@ -88,9 +141,10 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
     post({ type: "progress", id, progress: 95 });
 
     // Never ship a file larger than the original
-    const useOriginal = blob.size >= file.size;
-    const finalBlob   = useOriginal ? file : blob;
-    const finalExt    = useOriginal ? (file.name.split(".").pop() ?? ext) : ext;
+    const { blob: finalBlob, keptOriginal } = pickSmaller(file, blob);
+    const finalExt = keptOriginal
+      ? (file.name.split(".").pop() ?? ext)
+      : ext;
 
     post({
       type:         "done",
@@ -99,6 +153,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       size:         finalBlob.size,
       savings:      calcSavings(file.size, finalBlob.size),
       outputFormat: finalExt,
+      keptOriginal,
       duration:     Math.round(performance.now() - start),
     });
   } catch (err) {
