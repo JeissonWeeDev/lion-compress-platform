@@ -194,7 +194,7 @@ export function FileCard({ file }: FileCardProps) {
         {/* Sizes */}
         <div className="flex flex-wrap items-center gap-1 font-mono text-[11px] text-text-secondary">
           <span>{formatBytes(file.size)}</span>
-          {file.result && (
+          {file.result && !file.result.keptOriginal && (
             <>
               <span className="text-text-tertiary">→</span>
               <span className="font-medium text-text-primary">
@@ -202,6 +202,9 @@ export function FileCard({ file }: FileCardProps) {
               </span>
               <Badge variant={savingsBadge}>−{savings.toFixed(1)}%</Badge>
             </>
+          )}
+          {file.result?.keptOriginal && (
+            <Badge variant="default">{dict.fileCard.alreadyOptimal}</Badge>
           )}
         </div>
 

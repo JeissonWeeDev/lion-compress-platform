@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 import { useAppStore } from "@/store/app-store";
 import type { WorkerRequest, WorkerResponse } from "@/lib/compression/worker-types";
-import { resolveOutputMime, resolveQuality, calcSavings } from "@/lib/compression/engine";
+import { resolveOutputMime, resolveQuality, calcSavings, pickSmaller } from "@/lib/compression/engine";
 
 const MAX_IMG_CONCURRENT = 2; // images are fast — 2 at a time
 const MAX_VID_CONCURRENT = 1; // video is CPU/memory heavy — 1 at a time
@@ -64,6 +64,7 @@ export function useCompression() {
             size:         msg.size,
             savings:      msg.savings,
             outputFormat: msg.outputFormat,
+            keptOriginal: msg.keptOriginal,
             duration:     msg.duration,
           },
         });
@@ -162,9 +163,10 @@ export function useCompression() {
 
       updateFileRef.current(id, { progress: 95 });
 
-      const useOriginal = blob.size >= file.size;
-      const finalBlob   = useOriginal ? file : blob;
-      const finalExt    = useOriginal ? (file.name.split(".").pop() ?? ext) : ext;
+      const { blob: finalBlob, keptOriginal } = pickSmaller(file, blob);
+      const finalExt = keptOriginal
+        ? (file.name.split(".").pop() ?? ext)
+        : ext;
 
       updateFileRef.current(id, {
         status: "completed",
@@ -174,6 +176,7 @@ export function useCompression() {
           size:         finalBlob.size,
           savings:      calcSavings(file.size, finalBlob.size),
           outputFormat: finalExt,
+          keptOriginal,
           duration:     0,
         },
       });

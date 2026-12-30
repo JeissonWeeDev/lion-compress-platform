@@ -38,6 +38,7 @@
   "fileCard": {
     "remove": "Eliminar archivo",
     "download": "Descargar",
+    "alreadyOptimal": "Ya está optimizado — se conservó el original",
     "defaultError": "No pudimos procesar este archivo."
   },
   "settings": {
